@@ -3,24 +3,27 @@
 Zero-dependency Python 3.8+. Reads the file you give it; never modifies it.
 Exit codes: 0 = summarized, no ERROR/CRITICAL lines; 1 = ERROR/CRITICAL lines found; 2 = usage/file error.
 """
+
 import argparse
 import re
 import sys
 from collections import Counter
-from datetime import datetime
+from datetime import datetime, timezone
 
 LEVELS = ["DEBUG", "INFO", "WARNING", "WARN", "ERROR", "CRITICAL"]
-TS_RE = re.compile(r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})")
+TS_RE = re.compile(
+    r"(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}"
+    r"(?:\.\d+)?"
+    r"(?:Z|[+-]\d{2}(?::?\d{2})?)?)"
+)
 LEVEL_RE = re.compile(r"\b(DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL)\b")
 DIGITS_RE = re.compile(r"\d+")
 SPACE_RE = re.compile(r"\s+")
-
 
 def normalize(line):
     line = TS_RE.sub("<ts>", line)
     line = DIGITS_RE.sub("<n>", line)
     return SPACE_RE.sub(" ", line).strip()[:160]
-
 
 def positive_int(value):
     try:
@@ -31,17 +34,19 @@ def positive_int(value):
         raise argparse.ArgumentTypeError("must be greater than zero")
     return number
 
-
 def parse_timestamp(value):
-    """Parse supported timestamps without adding a dependency or raising on malformed dates."""
+    """Parse supported timestamps and return a UTC datetime, or None if malformed."""
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
     try:
-        return datetime.strptime(value, "%Y-%m-%d %H:%M:%S")
-    except ValueError:
-        try:
-            return datetime.strptime(value, "%Y-%m-%dT%H:%M:%S")
-        except ValueError:
-            return None
-
+        dt = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    else:
+        dt = dt.astimezone(timezone.utc)
+    return dt
 
 def main():
     ap = argparse.ArgumentParser(
@@ -55,13 +60,11 @@ def main():
         help="positive number of error patterns to show (default: 10)",
     )
     args = ap.parse_args()
-
     try:
         fh = open(args.file, encoding="utf-8", errors="replace")
     except OSError as e:
         print(f"error: cannot read {args.file}: {e}", file=sys.stderr)
         return 2
-
     total = 0
     levels = Counter()
     patterns = Counter()
@@ -69,7 +72,6 @@ def main():
     last_dt = None
     first_ts = None
     last_ts = None
-
     with fh:
         for raw in fh:
             total += 1
@@ -77,7 +79,6 @@ def main():
             if m:
                 ts = m.group(1)
                 dt = parse_timestamp(ts)
-
                 if dt is not None:
                     if first_dt is None or dt < first_dt:
                         first_dt = dt
@@ -93,11 +94,10 @@ def main():
             levels[lvl] += 1
             if lvl in ("ERROR", "CRITICAL"):
                 patterns[normalize(raw)] += 1
-
     print(f"File:        {args.file}")
     print(f"Lines:       {total}")
     print(
-        f"Time range: {first_ts or 'no timestamps found'} -> "
+        f"Time range:  {first_ts or 'no timestamps found'} -> "
         f"{last_ts or ''}".rstrip()
     )
     print("\nBy level:")
@@ -113,7 +113,6 @@ def main():
         print(f"{n:>6}  {pat}")
 
     return 1 if err else 0
-
 
 if __name__ == "__main__":
     sys.exit(main())
