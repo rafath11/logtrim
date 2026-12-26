@@ -13,6 +13,7 @@ import argparse
 import re
 import sys
 from collections import Counter
+from datetime import datetime, timezone
 
 LEVELS = ["FATAL", "CRITICAL", "ERROR", "WARN", "WARNING", "INFO", "DEBUG", "TRACE"]
 LEVEL_RE = re.compile(r"\b(" + "|".join(LEVELS) + r")\b")
@@ -42,6 +43,24 @@ def display_pattern(pattern):
     return pattern[:MAX_PATTERN_LEN - 3] + "..."
 
 
+def timestamp_key(timestamp):
+    """Convert a recognized ISO timestamp to a comparable UTC value."""
+    value = timestamp
+    if value.endswith("Z"):
+        value = value[:-1] + "+00:00"
+    compact_offset = re.search(r"[+-]\d{4}$", value)
+    if compact_offset:
+        offset = compact_offset.group(0)
+        value = value[:-5] + offset[:3] + ":" + offset[3:]
+    try:
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is not None:
+            return parsed.astimezone(timezone.utc).replace(tzinfo=None)
+        return parsed
+    except (ValueError, OverflowError):
+        return None
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="logtrim", description="Summarize a log file by error pattern.")
     p.add_argument("file", help="log file to read, or '-' for stdin")
@@ -65,7 +84,9 @@ def main(argv=None):
     levels = Counter()
     total = 0
     first_ts = None
+    first_key = None
     last_ts = None
+    last_key = None
 
     try:
         for raw in stream:
@@ -76,9 +97,13 @@ def main(argv=None):
             m = TIMESTAMP_RE.search(line)
             if m:
                 ts = m.group(0)
-                if first_ts is None:
+                key = timestamp_key(ts)
+                if key is not None and (first_key is None or key < first_key):
                     first_ts = ts
-                last_ts = ts
+                    first_key = key
+                if key is not None and (last_key is None or key > last_key):
+                    last_ts = ts
+                    last_key = key
             lm = LEVEL_RE.search(line)
             level = lm.group(1) if lm else "NONE"
             if level == "WARNING":
